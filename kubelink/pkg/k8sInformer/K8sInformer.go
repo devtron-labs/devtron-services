@@ -343,6 +343,10 @@ func (impl *K8sInformerImpl) stopInformer(clusterId int) {
 func (impl *K8sInformerImpl) transformHelmRelease(clusterModel *repository.Cluster, obj any) (*coreV1.Secret, error) {
 	startTime := time.Now()
 	if secretObject, ok := obj.(*coreV1.Secret); ok && secretObject.Type == HELM_RELEASE_SECRET_TYPE {
+		// client-go watch-list (default since v0.35) re-applies the transform on Replace; keep already transformed objects as is
+		if _, alreadyTransformed := secretObject.Data[secretKeyAppDetailKey]; alreadyTransformed {
+			return secretObject, nil
+		}
 		releaseDTO, err := decodeHelmReleaseData(string(secretObject.Data["release"]))
 		if err != nil {
 			impl.logger.Errorw("TRANSFORM_HELM_RELEASE: error in decoding helm release", "clusterId", clusterModel.Id, "timeTaken", time.Since(startTime), "err", err)
