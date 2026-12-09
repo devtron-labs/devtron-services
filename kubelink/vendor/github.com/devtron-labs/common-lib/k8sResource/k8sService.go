@@ -56,7 +56,8 @@ type K8sService interface {
 	// which will optimize memory consumption if the child GVK are present in a large number.
 	// But as it fetches all the data in multiple calls, it will cost multiple round trips.
 	// This is the recommended way to get child resources.
-	GetChildObjectsV2(restConfig *rest.Config, parentIdentifier *Identifier) ([]*unstructured.Unstructured, error)
+	// opts can share child listings across parents of one build (WithChildObjectsListCache) and pass a context.
+	GetChildObjectsV2(restConfig *rest.Config, parentIdentifier *Identifier, opts ...ChildObjectsOption) ([]*unstructured.Unstructured, error)
 	PatchResource(ctx context.Context, restConfig *rest.Config, r *PatchRequest) error
 }
 

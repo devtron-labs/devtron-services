@@ -72,11 +72,15 @@ func sanitizeParentObjects(parentObjects []*client.ObjectIdentifier) []*client.O
 }
 
 func (impl *ResourceTreeServiceImpl) BuildResourceTreeUsingK8s(ctx context.Context, appDetailRequest *client.AppDetailRequest, conf *rest.Config, parentObjects []*client.ObjectIdentifier) (*bean.ResourceTreeResponse, error) {
-	liveManifests := impl.getLiveManifestsForGVKList(conf, parentObjects)
+	liveManifests, err := impl.getLiveManifestsForGVKList(ctx, conf, parentObjects)
+	if err != nil {
+		return nil, err
+	}
 
 	// build resource Nodes
 	req := NewBuildNodesRequest(NewBuildNodesConfig(conf).
-		WithReleaseNamespace(appDetailRequest.Namespace)).
+		WithReleaseNamespace(appDetailRequest.Namespace).
+		WithContext(ctx)).
 		WithDesiredOrLiveManifests(liveManifests...).
 		WithBatchWorker(impl.helmReleaseConfig.BuildNodesBatchSize, impl.logger)
 	buildNodesResponse, err := impl.BuildNodes(req)
@@ -105,9 +109,13 @@ func (impl *ResourceTreeServiceImpl) BuildResourceTreeUsingK8s(ctx context.Conte
 	return resourceTreeResponse, nil
 }
 
-func (impl *ResourceTreeServiceImpl) getLiveManifestsForGVKList(restConfig *rest.Config, gvkList []*client.ObjectIdentifier) []*bean.DesiredOrLiveManifest {
+func (impl *ResourceTreeServiceImpl) getLiveManifestsForGVKList(ctx context.Context, restConfig *rest.Config, gvkList []*client.ObjectIdentifier) ([]*bean.DesiredOrLiveManifest, error) {
 	var manifests []*bean.DesiredOrLiveManifest
 	for _, resource := range gvkList {
+		// stop when the caller has gone away
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		gvk := &schema.GroupVersionKind{
 			Group:   resource.GetGroup(),
 			Version: resource.GetVersion(),
@@ -137,7 +145,7 @@ func (impl *ResourceTreeServiceImpl) getLiveManifestsForGVKList(restConfig *rest
 			})
 		}
 	}
-	return manifests
+	return manifests, nil
 }
 
 // BuildNodes builds Nodes from desired or live manifest.
@@ -146,14 +154,24 @@ func (impl *ResourceTreeServiceImpl) getLiveManifestsForGVKList(restConfig *rest
 //   - Batch workers configuration is provided in BuildNodesConfig.
 //   - NOTE: To avoid creating batch worker recursively, it does not use batch worker for child Nodes.
 func (impl *ResourceTreeServiceImpl) BuildNodes(request *BuildNodesConfig) (*BuildNodeResponse, error) {
+	if request.childObjectsListCache == nil && impl.helmReleaseConfig.FeatResourceTreeChildListCache {
+		// top-level call: one listing per child kind for the whole build
+		request.childObjectsListCache = k8sResource.NewChildObjectsListCache()
+	}
 	var buildChildNodesRequests []*BuildNodesConfig
 	response := NewBuildNodeResponse()
 	for _, desiredOrLiveManifest := range request.DesiredOrLiveManifests {
+		// stop when the caller has gone away
+		if err := request.GetContext().Err(); err != nil {
+			return response, err
+		}
 
 		// build request to get Nodes from desired or live manifest
 		getNodesFromManifest := NewGetNodesFromManifest(NewBuildNodesConfig(request.RestConfig).
 			WithParentResourceRef(request.ParentResourceRef).
-			WithReleaseNamespace(request.ReleaseNamespace)).
+			WithReleaseNamespace(request.ReleaseNamespace).
+			WithContext(request.GetContext()).
+			WithChildObjectsListCache(request.childObjectsListCache)).
 			WithDesiredOrLiveManifest(desiredOrLiveManifest)
 
 		// get Node from desired or live manifest
@@ -171,7 +189,9 @@ func (impl *ResourceTreeServiceImpl) BuildNodes(request *BuildNodesConfig) (*Bui
 		if len(getNodesFromManifestResponse.DesiredOrLiveChildrenManifests) > 0 {
 			req := NewBuildNodesRequest(NewBuildNodesConfig(request.RestConfig).
 				WithReleaseNamespace(request.ReleaseNamespace).
-				WithParentResourceRef(getNodesFromManifestResponse.ResourceRef)).
+				WithParentResourceRef(getNodesFromManifestResponse.ResourceRef).
+				WithContext(request.GetContext()).
+				WithChildObjectsListCache(request.childObjectsListCache)).
 				WithDesiredOrLiveManifests(getNodesFromManifestResponse.DesiredOrLiveChildrenManifests...)
 			// NOTE:  Do not use batch worker for child Nodes as it will create batch worker recursively
 			buildChildNodesRequests = append(buildChildNodesRequests, req)
@@ -250,7 +270,9 @@ func (impl *ResourceTreeServiceImpl) getNodeFromDesiredOrLiveManifest(request *G
 		var children []*unstructured.Unstructured
 		var k8sErr error
 		if impl.helmReleaseConfig.FeatChildChildObjectListingPaginationEnable {
-			children, k8sErr = impl.k8sService.GetChildObjectsV2(request.RestConfig, k8sResource.NewIdentifier(manifest.GetName(), _namespace, gvk))
+			children, k8sErr = impl.k8sService.GetChildObjectsV2(request.RestConfig, k8sResource.NewIdentifier(manifest.GetName(), _namespace, gvk),
+				k8sResource.WithChildObjectsContext(request.GetContext()),
+				k8sResource.WithChildObjectsListCache(request.childObjectsListCache))
 		} else {
 			children, k8sErr = impl.k8sService.GetChildObjectsV1(request.RestConfig, _namespace, gvk, manifest.GetName(), manifest.GetAPIVersion())
 		}

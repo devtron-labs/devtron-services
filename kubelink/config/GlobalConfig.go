@@ -27,6 +27,7 @@ type HelmReleaseConfig struct {
 	ChartWorkingDirectory                       string `env:"CHART_WORKING_DIRECTORY" envDefault:"/home/devtron/devtroncd/charts/" description:"Helm charts working directory" deprecated:"false" example:"/home/devtron/devtroncd/charts/"`
 	BuildNodesBatchSize                         int    `env:"BUILD_NODES_BATCH_SIZE" envDefault:"2" description:"Resource tree build nodes parallelism batch size (applied only for depth-1 child objects of a parent object)" deprecated:"false" example:"2"`
 	FeatChildChildObjectListingPaginationEnable bool   `env:"FEAT_CHILD_OBJECT_LISTING_PAGINATION" envDefault:"true" description:"use pagination in listing all the dependent child objects. use 'CHILD_OBJECT_LISTING_PAGE_SIZE' to set the page size." deprecated:"false" example:"true"`
+	FeatResourceTreeChildListCache              bool   `env:"FEAT_RESOURCE_TREE_CHILD_LIST_CACHE" envDefault:"true" description:"list each child kind once per resource tree build instead of once per parent. applies with 'FEAT_CHILD_OBJECT_LISTING_PAGINATION'." deprecated:"false" example:"true"`
 }
 
 func GetHelmReleaseConfig() (*HelmReleaseConfig, error) {

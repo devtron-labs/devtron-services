@@ -17,7 +17,9 @@
 package commonHelmService
 
 import (
+	"context"
 	"errors"
+	"github.com/devtron-labs/common-lib/k8sResource"
 	"github.com/devtron-labs/common-lib/utils/k8s/commonBean"
 	"github.com/devtron-labs/common-lib/workerPool"
 	"github.com/devtron-labs/kubelink/bean"
@@ -48,6 +50,9 @@ type BuildNodesRequest struct {
 	RestConfig        *rest.Config
 	ReleaseNamespace  string
 	ParentResourceRef *commonBean.ResourceRef
+	ctx               context.Context
+	// childObjectsListCache is shared by every level of one build
+	childObjectsListCache *k8sResource.ChildObjectsListCache
 }
 
 func NewBuildNodesRequest(buildNodesConfig *BuildNodesRequest) *BuildNodesConfig {
@@ -115,6 +120,26 @@ func (req *BuildNodesRequest) WithParentResourceRef(parentResourceRef *commonBea
 	}
 	req.ParentResourceRef = parentResourceRef
 	return req
+}
+
+func (req *BuildNodesRequest) WithContext(ctx context.Context) *BuildNodesRequest {
+	if ctx == nil {
+		return req
+	}
+	req.ctx = ctx
+	return req
+}
+
+func (req *BuildNodesRequest) WithChildObjectsListCache(cache *k8sResource.ChildObjectsListCache) *BuildNodesRequest {
+	req.childObjectsListCache = cache
+	return req
+}
+
+func (req *BuildNodesRequest) GetContext() context.Context {
+	if req.ctx == nil {
+		return context.Background()
+	}
+	return req.ctx
 }
 
 type BuildNodeResponse struct {
