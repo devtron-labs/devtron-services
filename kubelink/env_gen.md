@@ -43,6 +43,7 @@
  | CHART_WORKING_DIRECTORY | string |/home/devtron/devtroncd/charts/ | Helm charts working directory | /home/devtron/devtroncd/charts/ | false |
  | ENABLE_HELM_RELEASE_CACHE | bool |true | Enable helm releases list cache | true | false |
  | FEAT_CHILD_OBJECT_LISTING_PAGINATION | bool |true | use pagination in listing all the dependent child objects. use 'CHILD_OBJECT_LISTING_PAGE_SIZE' to set the page size. | true | false |
+ | FEAT_RESOURCE_TREE_CHILD_LIST_CACHE | bool |true | list each child kind once per resource tree build instead of once per parent. applies with 'FEAT_CHILD_OBJECT_LISTING_PAGINATION'. | true | false |
  | MANIFEST_FETCH_BATCH_SIZE | int |2 | Manifest fetch parallelism batch size (applied only for parent objects) | 2 | false |
  | MAX_COUNT_FOR_HELM_RELEASE | int |20 | Max count for helm release history list | 20 | false |
  | RUN_HELM_INSTALL_IN_ASYNC_MODE | bool |false | Run helm install/ upgrade in async mode | false | false |
