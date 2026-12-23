@@ -92,7 +92,8 @@ func (impl *K8sServiceImpl) GetChildObjectsV1(restConfig *rest.Config, namespace
 	return manifests, nil
 }
 
-func (impl *K8sServiceImpl) GetChildObjectsV2(restConfig *rest.Config, parentIdentifier *Identifier) ([]*unstructured.Unstructured, error) {
+func (impl *K8sServiceImpl) GetChildObjectsV2(restConfig *rest.Config, parentIdentifier *Identifier, opts ...ChildObjectsOption) ([]*unstructured.Unstructured, error) {
+	options := newChildObjectsOptions(opts...)
 	parentGvk := parentIdentifier.GetGvk()
 	parentName := parentIdentifier.GetName()
 	namespace := parentIdentifier.GetNamespace()
@@ -111,7 +112,13 @@ func (impl *K8sServiceImpl) GetChildObjectsV2(restConfig *rest.Config, parentIde
 	var pvcs []unstructured.Unstructured
 	var manifests []*unstructured.Unstructured
 	for _, gvrAndScope := range gvrAndScopes {
-		childrenPVCs, childObjManifests, err := impl.getChildObject(client, pvcs, gvrAndScope, namespace, parentGvk, parentName)
+		var childrenPVCs []unstructured.Unstructured
+		var childObjManifests []*unstructured.Unstructured
+		if options.listCache != nil {
+			childrenPVCs, childObjManifests, err = impl.getChildObjectFromCache(options.ctx, client, options.listCache, pvcs, gvrAndScope, namespace, parentGvk, parentName)
+		} else {
+			childrenPVCs, childObjManifests, err = impl.getChildObject(options.ctx, client, pvcs, gvrAndScope, namespace, parentGvk, parentName)
+		}
 		if err != nil {
 			impl.logger.Errorw("error in getting child listObjects", "namespace", namespace, "childGvk", gvrAndScope.Gvr, "parentGvk", parentGvk, "timeTaken", time.Since(startTime).Seconds(), "err", err)
 			return manifests, err
@@ -176,7 +183,7 @@ func (impl *K8sServiceImpl) getK8sResourceClient(k8sResource dynamicClient.Names
 	return k8sResource.Namespace(namespace)
 }
 
-func (impl *K8sServiceImpl) getChildObject(client *dynamicClient.DynamicClient, pvcs []unstructured.Unstructured,
+func (impl *K8sServiceImpl) getChildObject(ctx context.Context, client *dynamicClient.DynamicClient, pvcs []unstructured.Unstructured,
 	gvrAndScope *k8sCommonBean.GvrAndScope, namespace string, parentGvk schema.GroupVersionKind, parentName string) ([]unstructured.Unstructured, []*unstructured.Unstructured, error) {
 	startTime := time.Now()
 	var manifests []*unstructured.Unstructured
@@ -196,7 +203,7 @@ func (impl *K8sServiceImpl) getChildObject(client *dynamicClient.DynamicClient, 
 	err := runtimeResource.FollowContinue(&listOptions,
 		func(options metaV1.ListOptions) (runtime.Object, error) {
 			filterListStartTime := time.Now()
-			childrenObjectsList, k8sErr := childResourceClient.List(context.Background(), options)
+			childrenObjectsList, k8sErr := childResourceClient.List(ctx, options)
 			if k8sErr != nil {
 				statusError, matched := k8sErr.(*errors2.StatusError)
 				if !matched || statusError.ErrStatus.Reason != metaV1.StatusReasonNotFound {
@@ -227,4 +234,105 @@ func (impl *K8sServiceImpl) getChildObject(client *dynamicClient.DynamicClient, 
 		return pvcs, manifests, err
 	}
 	return pvcs, manifests, nil
+}
+
+// getChildObjectFromCache matches children with the same rules as filterChildrenFromListObjects,
+// over a listing shared by every parent of the resource tree build.
+func (impl *K8sServiceImpl) getChildObjectFromCache(ctx context.Context, client *dynamicClient.DynamicClient, listCache *ChildObjectsListCache, pvcs []unstructured.Unstructured,
+	gvrAndScope *k8sCommonBean.GvrAndScope, namespace string, parentGvk schema.GroupVersionKind, parentName string) ([]unstructured.Unstructured, []*unstructured.Unstructured, error) {
+	childGvr := gvrAndScope.Gvr
+	listNamespace := namespace
+	if gvrAndScope.Scope != meta.RESTScopeNameNamespace {
+		listNamespace = ""
+	}
+	filterObjRequest := NewFilterChildrenObjectsRequest().
+		WithChildGvk(childGvr).
+		WithNamespace(namespace).
+		WithParentGvk(parentGvk).
+		WithParentName(parentName)
+	childObjects, err := listCache.getOrList(childObjectsListKey{gvr: childGvr, namespace: listNamespace}, func() ([]*resolvedChildObject, error) {
+		childResourceClient := impl.getK8sResourceClient(client.Resource(childGvr), gvrAndScope.Scope, namespace)
+		return impl.listAndResolveChildObjects(ctx, childResourceClient, childGvr, listNamespace)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if filterObjRequest.IsChildResourceTypePVC() {
+		childPVCs := make([]unstructured.Unstructured, 0, len(childObjects))
+		for _, childObject := range childObjects {
+			childPVCs = append(childPVCs, *childObject.object)
+		}
+		return childPVCs, nil, nil
+	}
+	parentApiVersion, parentKind := parentGvk.ToAPIVersionAndKind()
+	var manifests []*unstructured.Unstructured
+	for _, childObject := range childObjects {
+		// special handling for pvcs created via statefulsets
+		if childGvr.Resource == k8sCommonBean.StatefulSetsResourceType && childObject.isInferredParentOf != nil {
+			for _, pvc := range pvcs {
+				var pvcClaim coreV1.PersistentVolumeClaim
+				err := runtime.DefaultUnstructuredConverter.FromUnstructured(pvc.Object, &pvcClaim)
+				if err != nil {
+					impl.logger.Errorw("error in converting unstructured to pvc", filterObjRequest.GetLoggerMetadata("err", err)...)
+					return nil, manifests, err
+				}
+				isCurrentStsParentOfPvc := childObject.isInferredParentOf(k8sUtils.ResourceKey{
+					Group:     "",
+					Kind:      pvcClaim.Kind,
+					Namespace: namespace,
+					Name:      pvcClaim.Name,
+				})
+				if isCurrentStsParentOfPvc && childObject.object.GetName() == parentName {
+					manifests = append(manifests, pvc.DeepCopy())
+				}
+			}
+		}
+		for _, ownerRef := range childObject.object.GetOwnerReferences() {
+			if ownerRef.Name == parentName && ownerRef.APIVersion == parentApiVersion && ownerRef.Kind == parentKind {
+				// deep copy, as the cached object is shared by all parents
+				manifests = append(manifests, childObject.object.DeepCopy())
+			}
+		}
+	}
+	return nil, manifests, nil
+}
+
+// listAndResolveChildObjects lists every page of one child resource and resolves owner references once per object.
+func (impl *K8sServiceImpl) listAndResolveChildObjects(ctx context.Context, childResourceClient dynamicClient.ResourceInterface,
+	childGvr schema.GroupVersionResource, namespace string) ([]*resolvedChildObject, error) {
+	startTime := time.Now()
+	var childObjects []*resolvedChildObject
+	listOptions := metaV1.ListOptions{
+		Limit: impl.k8sResourceConfig.ChildObjectListingPageSize,
+	}
+	err := runtimeResource.FollowContinue(&listOptions,
+		func(options metaV1.ListOptions) (runtime.Object, error) {
+			childrenObjectsList, k8sErr := childResourceClient.List(ctx, options)
+			if k8sErr != nil {
+				statusError, matched := k8sErr.(*errors2.StatusError)
+				if !matched || statusError.ErrStatus.Reason != metaV1.StatusReasonNotFound {
+					internalErr := customErr.ConvertHelmErrorToInternalError(k8sErr)
+					if internalErr != nil {
+						k8sErr = internalErr
+					}
+					impl.logger.Errorw("error in listing child objects", "namespace", namespace, "childGvk", childGvr, "timeTaken", time.Since(startTime).Seconds(), "err", k8sErr)
+					return nil, k8sErr
+				}
+			}
+			if childrenObjectsList == nil {
+				return childrenObjectsList.NewEmptyInstance(), nil
+			}
+			for i := range childrenObjectsList.Items {
+				childObject := &childrenObjectsList.Items[i]
+				ownerRefs, isInferredParentOf := k8sUtils.ResolveResourceReferences(childObject)
+				childObject.SetOwnerReferences(ownerRefs)
+				childObjects = append(childObjects, &resolvedChildObject{object: childObject, isInferredParentOf: isInferredParentOf})
+			}
+			return childrenObjectsList, nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	impl.logger.Debugw("listed child objects once for resource tree", "namespace", namespace, "childGvk", childGvr, "count", len(childObjects), "timeTaken", time.Since(startTime).Seconds())
+	return childObjects, nil
 }
