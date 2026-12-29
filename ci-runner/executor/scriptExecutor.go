@@ -24,9 +24,11 @@ import (
 	"github.com/devtron-labs/ci-runner/util"
 	"github.com/joho/godotenv"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -209,7 +211,8 @@ func RunScriptsInDocker(ciContext cictx.CiContext, impl *StageExecutorImpl, exec
 	executionConf.EnvOutFileName = envOutFileName
 
 	log.Println(util.DEVTRON, "envInputFilePath", envInputFileName)
-	log.Println(util.DEVTRON, "EnvInputVars", executionConf.EnvInputVars)
+	// only keys are logged: values include CI_CD_EVENT and registry credentials
+	log.Println(util.DEVTRON, "EnvInputVars keys", slices.Sorted(maps.Keys(executionConf.EnvInputVars)))
 	//Write env input vars to env file
 	err := writeToEnvFile(executionConf.EnvInputVars, envInputFileName)
 	if err != nil {
