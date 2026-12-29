@@ -39,10 +39,11 @@ func PublishEventsOnNats(jsonBody []byte, topic string) error {
 		return err
 	}
 	err = client.Publish(topic, string(jsonBody))
+	// the event body is not logged: it can carry credentials and CI logs are shown in UI and blob storage
 	if err != nil {
-		log.Print(util.DEVTRON, "error in publishing event to pubsub client", "topic", topic, "body", string(jsonBody))
+		log.Print(util.DEVTRON, "error in publishing event to pubsub client", "topic", topic, "err", err)
 	} else {
-		log.Print(util.DEVTRON, "ci complete event notification done", "eventBody", string(jsonBody))
+		log.Print(util.DEVTRON, "ci complete event notification done", "topic", topic)
 	}
 
 	log.Print(util.DEVTRON, " housekeeping done. exiting now")

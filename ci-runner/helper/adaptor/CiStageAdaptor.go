@@ -7,7 +7,7 @@ import (
 
 func NewCiCompleteEvent(ciRequest *helper.CommonWorkflowRequest) *helper.CiCompleteEvent {
 	event := &helper.CiCompleteEvent{
-		CiProjectDetails:              ciRequest.CiProjectDetails,
+		CiProjectDetails:              withoutGitCredentials(ciRequest.CiProjectDetails),
 		PipelineId:                    ciRequest.PipelineId,
 		PipelineName:                  ciRequest.PipelineName,
 		DataSource:                    util.ArtifactSourceType,
@@ -25,7 +25,7 @@ func NewCiCompleteEvent(ciRequest *helper.CommonWorkflowRequest) *helper.CiCompl
 
 func NewCdCompleteEvent(cdRequest *helper.CommonWorkflowRequest, isFailed bool) *helper.CdStageCompleteEvent {
 	event := &helper.CdStageCompleteEvent{
-		CiProjectDetails:              cdRequest.CiProjectDetails,
+		CiProjectDetails:              withoutGitCredentials(cdRequest.CiProjectDetails),
 		CdPipelineId:                  cdRequest.CdPipelineId,
 		WorkflowId:                    cdRequest.WorkflowId,
 		WorkflowRunnerId:              cdRequest.WorkflowRunnerId,
@@ -36,4 +36,21 @@ func NewCdCompleteEvent(cdRequest *helper.CommonWorkflowRequest, isFailed bool) 
 		IsFailed:                      isFailed,
 	}
 	return event
+}
+
+// withoutGitCredentials copies the materials with credentials cleared (consumers never read gitOptions); the request is not modified.
+func withoutGitCredentials(ciProjectDetails []helper.CiProjectDetails) []helper.CiProjectDetails {
+	if ciProjectDetails == nil {
+		return nil
+	}
+	sanitized := make([]helper.CiProjectDetails, len(ciProjectDetails))
+	copy(sanitized, ciProjectDetails)
+	for i := range sanitized {
+		sanitized[i].GitOptions.UserName = ""
+		sanitized[i].GitOptions.Password = ""
+		sanitized[i].GitOptions.AccessToken = ""
+		sanitized[i].GitOptions.SshPrivateKey = ""
+		sanitized[i].GitOptions.TlsKey = ""
+	}
+	return sanitized
 }
